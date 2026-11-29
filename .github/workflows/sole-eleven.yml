@@ -1,0 +1,45 @@
+name: Verify sole-11 certificates
+on:
+  push:
+    branches: [research/sole-eleven-certificates]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            data
+            reductions
+            research/sole-eleven
+      - name: Prepare pinned Lean project
+        shell: bash
+        run: |
+          git init -q /tmp/fc
+          git -C /tmp/fc fetch --depth 1 https://github.com/google-deepmind/formal-conjectures "$(jq -r .meta.upstreamCommit data/catalog.json)"
+          git -C /tmp/fc checkout -q FETCH_HEAD
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o /tmp/install-elan
+          sh /tmp/install-elan -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Build reduction imports and verify the exclusions
+        shell: bash
+        run: |
+          cd /tmp/fc
+          lake exe cache get
+          mkdir -p OMAReductions
+          python3 - <<'PY'
+          import os, pathlib, re, shutil
+          root = pathlib.Path(os.environ['GITHUB_WORKSPACE'])
+          for p in sorted((root/'reductions').glob('*.lean')):
+              name = 'R_' + re.sub('[^A-Za-z0-9]', '_', p.stem)
+              shutil.copyfile(p, pathlib.Path('OMAReductions', name + '.lean'))
+          PY
+          printf '\n[[lean_lib]]\nname = "OMAReductions"\nglobs = ["OMAReductions.+"]\n' >> lakefile.toml
+          lake build OMAReductions.R_Erdos1052_erdos_1052_R1_H2_R1_H1_R1_H2_R1
+          cp "$GITHUB_WORKSPACE"/research/sole-eleven/*.lean .
+          lake env lean -o .lake/build/lib/lean/SoleElevenCertificates.olean SoleElevenCertificates.lean
+          echo '#print axioms SoleElevenCertificates.exclusions' >> SoleElevenBalance.lean
+          lake env lean SoleElevenBalance.lean
